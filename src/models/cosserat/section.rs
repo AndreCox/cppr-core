@@ -11,7 +11,7 @@
 use nalgebra::{DMatrix, DVector, Vector3, Vector6};
 
 use super::cross_section::{CrossSection, SectionTubes};
-use super::kinematics::{
+use super::se3::{
     Pose, RitzBasis, ad_mul, ad_transpose_mul, hat_angular, point_paper_to_repo,
     pose_paper_to_repo, relative_pose, relative_pose_from_sin_cos,
 };
@@ -1054,8 +1054,7 @@ pub fn skew(vector: &Vector3<f64>) -> nalgebra::Matrix3<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::{Material, SectionDesign};
-    use crate::config::Config;
+    use crate::design::{Config, Material, SectionDesign};
 
     fn r1_config() -> Config {
         // Paper design R1: rho1=3, rho1bar=2, rho2=1.5, rho2bar=0.5,

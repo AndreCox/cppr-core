@@ -10,7 +10,7 @@ use std::f64::consts::PI;
 
 use nalgebra::{Matrix3, Matrix4, Matrix6, Rotation3, Vector3, Vector6};
 
-use crate::backend::matrix4_to_array;
+use crate::solver::matrix4_to_array;
 
 /// A rigid transform in the paper's `(X, Y, Z)` frame.
 #[derive(Debug, Clone, Copy, PartialEq)]

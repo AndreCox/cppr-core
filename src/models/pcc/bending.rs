@@ -4,7 +4,7 @@
 //! frame**. The section body itself is placed with the accumulated start pose;
 //! the section matrix is then used to advance the chain.
 
-use crate::config::Config;
+use crate::design::Config;
 
 use super::section::tube_walls;
 

@@ -1,234 +1,65 @@
-//! Pluggable kinematics backends.
+//! Solver-neutral interface and solved state types.
 //!
-//! A backend turns a [`RobotDesign`] plus a [`ControlState`] into a
-//! [`DeformedState`]. Each simulation model implements [`KinematicsBackend`], so
-//! renderers, the fitter, and the live protocol can follow the active model
-//! instead of calling `BendModel` directly. The Cosserat rod model in
-//! [`cosserat`] is the first implementation; the piecewise-constant notch model
-//! is adapted next.
-//!
-//! Public coordinates stay in millimetres and degrees. Backends convert to SI
-//! internally. `DeformedState` is also in millimetres so it can be consumed by
-//! the renderer without a unit conversion.
-
-pub mod cosserat;
-pub mod kinematic;
+//! Each governing-equation model in [`crate::models`] implements
+//! [`ModelSolver`], turning a [`RobotDesign`] and [`ControlState`] into a
+//! [`DeformedState`] in millimetres and degrees.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use nalgebra::{Isometry3, Matrix3, Rotation3, Translation3, UnitQuaternion};
 
-use crate::config::Config;
-use crate::robot::BasePose;
+use crate::design::{ModuleDesign, RobotDesign, hash_config};
 
-/// Bumped whenever a backend's numerical output changes.
-pub const BACKEND_SOLVER_VERSION: u64 = 1;
+/// Bumped whenever a solver's numerical output changes.
+pub const SOLVER_VERSION: u64 = 1;
 
-/// Which simulation model produced a [`DeformedState`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum BackendId {
-    Kinematic,
+/// Which governing-equation model produced a [`DeformedState`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum ModelKind {
+    /// Piecewise-Constant Curvature (PCC) kinematic model (Oliver-Butler et al., 2017).
+    #[default]
+    Pcc,
+    /// 3D Cosserat rod statics model (Tummers et al., 2025).
     Cosserat,
 }
 
-impl BackendId {
+impl ModelKind {
+    /// Canonical model name (`"pcc"` or `"cosserat"`).
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Kinematic => "kinematic",
+            Self::Pcc => "pcc",
             Self::Cosserat => "cosserat",
         }
     }
 
+    /// Legacy name (`"kinematic"` or `"cosserat"`) kept for wire/Python compatibility.
+    pub fn legacy_name(self) -> &'static str {
+        match self {
+            Self::Pcc => "kinematic",
+            Self::Cosserat => "cosserat",
+        }
+    }
+
+    /// Human-readable label for UI selectors.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Pcc => "PCC (Kinematic)",
+            Self::Cosserat => "Cosserat (3D Rod)",
+        }
+    }
+
+    /// Parses `"pcc"` / `"kinematic"` (and aliases) or `"cosserat"`.
     pub fn parse(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
-            "kinematic" | "kinematics" | "bend" => Some(Self::Kinematic),
+            "pcc" | "kinematic" | "kinematics" | "bend" => Some(Self::Pcc),
             "cosserat" | "rod" => Some(Self::Cosserat),
             _ => None,
         }
     }
 }
 
-/// Isotropic material properties in SI units.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Material {
-    pub youngs_modulus_pa: f64,
-    pub poisson_ratio: f64,
-    pub density_kg_m3: f64,
-}
-
-impl Material {
-    /// PLA defaults used by the paper's 3D-printed prototypes.
-    pub const PLA: Self = Self {
-        youngs_modulus_pa: 5.39e9,
-        poisson_ratio: 0.35,
-        density_kg_m3: 1240.0,
-    };
-
-    /// Standard isotropic shear modulus `G = E / (2 (1 + nu))`.
-    pub fn shear_modulus_pa(&self) -> f64 {
-        self.youngs_modulus_pa / (2.0 * (1.0 + self.poisson_ratio))
-    }
-}
-
-impl Default for Material {
-    fn default() -> Self {
-        Self::PLA
-    }
-}
-
-/// Notch cut geometry profile.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-pub enum CutType {
-    #[default]
-    Chord,
-    Radial,
-}
-
-impl CutType {
-    pub fn parse(value: &str) -> Self {
-        match value.trim().to_ascii_lowercase().as_str() {
-            "radial" => Self::Radial,
-            _ => Self::Chord,
-        }
-    }
-}
-
-/// A section's design: geometry plus material.
-///
-/// `notch_depths_*` are optional per-notch depths in millimetres, indexed from
-/// the proximal to the distal end. When absent, the constant depth in `config`
-/// is used. `notch_angles_deg` is reserved for helical centroid designs; the
-/// current Cosserat solver treats every notch as axially aligned.
-#[derive(Debug, Clone)]
-pub struct SectionDesign {
-    pub config: Config,
-    pub material: Material,
-    pub inner_material: Option<Material>,
-    pub cut_type: CutType,
-    /// Initial kinematic control, millimetres of push/pull. The Cosserat
-    /// backend ignores it and uses `section.k.push_pull` instead.
-    pub q: f64,
-    pub notch_depths_outer_mm: Option<Vec<f64>>,
-    pub notch_depths_inner_mm: Option<Vec<f64>>,
-    pub notch_angles_deg: Option<Vec<f64>>,
-}
-
-impl SectionDesign {
-    pub fn new(config: Config, material: Material) -> Self {
-        Self {
-            config,
-            material,
-            inner_material: None,
-            cut_type: CutType::Chord,
-            q: 0.0,
-            notch_depths_outer_mm: None,
-            notch_depths_inner_mm: None,
-            notch_angles_deg: None,
-        }
-    }
-
-    pub fn with_q(mut self, q: f64) -> Self {
-        self.q = q;
-        self
-    }
-}
-
-/// A rigid roll between two sections.
-#[derive(Debug, Clone, Copy)]
-pub struct RollDesign {
-    pub angle_deg: f64,
-}
-
-/// One entry in the chain, in order.
-#[derive(Debug, Clone)]
-pub enum ModuleDesign {
-    Section(SectionDesign),
-    Roll(RollDesign),
-}
-
-/// Renderer- and solver-neutral description of a robot.
-///
-/// This is intentionally a snapshot: the backend never reaches back into the
-/// live `Robot` while solving.
-#[derive(Debug, Clone)]
-pub struct RobotDesign {
-    pub base: BasePose,
-    pub modules: Vec<ModuleDesign>,
-    /// Uniform gravitational acceleration in the world frame, m/s².
-    pub gravity_world_m_s2: [f64; 3],
-}
-
-impl RobotDesign {
-    pub fn new(base: BasePose, modules: Vec<ModuleDesign>) -> Self {
-        Self {
-            base,
-            modules,
-            gravity_world_m_s2: [0.0, 0.0, -9.81],
-        }
-    }
-
-    pub fn sections(&self) -> impl Iterator<Item = &SectionDesign> {
-        self.modules.iter().filter_map(|module| match module {
-            ModuleDesign::Section(section) => Some(section),
-            ModuleDesign::Roll(_) => None,
-        })
-    }
-
-    pub fn section_count(&self) -> usize {
-        self.sections().count()
-    }
-
-    pub fn roll_count(&self) -> usize {
-        self.modules
-            .iter()
-            .filter(|module| matches!(module, ModuleDesign::Roll(_)))
-            .count()
-    }
-
-    /// Hash of the geometry and materials, excluding the base pose, gravity,
-    /// and roll angles. Used to decide whether a cached chain solver can be
-    /// reused with a new control state.
-    pub fn geometry_fingerprint(&self) -> u64 {
-        let mut hasher = DefaultHasher::new();
-        for module in &self.modules {
-            match module {
-                ModuleDesign::Section(section) => {
-                    0_u8.hash(&mut hasher);
-                    hash_config(&section.config, &mut hasher);
-                    section
-                        .material
-                        .youngs_modulus_pa
-                        .to_bits()
-                        .hash(&mut hasher);
-                    section.material.poisson_ratio.to_bits().hash(&mut hasher);
-                    section.material.density_kg_m3.to_bits().hash(&mut hasher);
-                    let inner_mat = section.inner_material.unwrap_or(section.material);
-                    inner_mat.youngs_modulus_pa.to_bits().hash(&mut hasher);
-                    inner_mat.poisson_ratio.to_bits().hash(&mut hasher);
-                    inner_mat.density_kg_m3.to_bits().hash(&mut hasher);
-                    section.cut_type.hash(&mut hasher);
-                    if let Some(depths) = &section.notch_depths_outer_mm {
-                        depths.len().hash(&mut hasher);
-                        for value in depths {
-                            value.to_bits().hash(&mut hasher);
-                        }
-                    }
-                    if let Some(depths) = &section.notch_depths_inner_mm {
-                        depths.len().hash(&mut hasher);
-                        for value in depths {
-                            value.to_bits().hash(&mut hasher);
-                        }
-                    }
-                }
-                ModuleDesign::Roll(_) => 1_u8.hash(&mut hasher),
-            }
-        }
-        hasher.finish()
-    }
-}
-
-/// One editable degree of freedom exposed by a backend.
+/// One editable degree of freedom exposed by a [`ModelSolver`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct ControlDescriptor {
     pub key: String,
@@ -474,27 +305,27 @@ impl Default for SolveDiagnostics {
 /// A complete solved configuration of the chain.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DeformedState {
-    pub backend: BackendId,
+    pub model: ModelKind,
     pub solution_key: u64,
     pub sections: Vec<SectionShape>,
     /// Shared centerline of the whole chain in world coordinates, millimetres.
     pub centerline: Vec<[f64; 3]>,
     pub tip: [f64; 3],
-    /// Rigid module start frames, for debugging and the legacy renderer.
+    /// Rigid module start frames, for debugging and the PCC renderer.
     pub module_poses: Vec<[[f64; 4]; 4]>,
     pub diagnostics: SolveDiagnostics,
 }
 
 impl DeformedState {
-    /// Stable hash of the backend, design, controls, and solver version.
+    /// Stable hash of the model, design, controls, and solver version.
     pub fn make_solution_key(
-        backend: BackendId,
+        model: ModelKind,
         design: &RobotDesign,
         controls: &ControlState,
         solver_version: u64,
     ) -> u64 {
         let mut hasher = DefaultHasher::new();
-        backend.hash(&mut hasher);
+        model.hash(&mut hasher);
         solver_version.hash(&mut hasher);
         design.base.x.to_bits().hash(&mut hasher);
         design.base.y.to_bits().hash(&mut hasher);
@@ -553,21 +384,8 @@ impl DeformedState {
     }
 }
 
-fn hash_config(config: &Config, hasher: &mut DefaultHasher) {
-    config.radius_outer.to_bits().hash(hasher);
-    config.radius_inner.to_bits().hash(hasher);
-    config.wall_thickness_outer.to_bits().hash(hasher);
-    config.wall_thickness_inner.to_bits().hash(hasher);
-    config.notch_depth_outer.to_bits().hash(hasher);
-    config.notch_depth_inner.to_bits().hash(hasher);
-    config.notch_length.to_bits().hash(hasher);
-    config.uncut_length.to_bits().hash(hasher);
-    config.segments.hash(hasher);
-    config.length_of_end_effector.to_bits().hash(hasher);
-}
-
-/// Errors a backend can return. A failed solve never replaces the last good
-/// state in the app.
+/// Errors a solver can return. A failed solve never replaces the last good
+/// state in the caller.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SolveError {
     InvalidDesign(String),
@@ -595,11 +413,11 @@ impl std::fmt::Display for SolveError {
 
 impl std::error::Error for SolveError {}
 
-/// The seam every simulation model implements.
-pub trait KinematicsBackend: Send + Sync {
-    fn id(&self) -> BackendId;
+/// Common interface implemented by every CPPR governing-equation solver.
+pub trait ModelSolver: Send + Sync {
+    fn kind(&self) -> ModelKind;
 
-    /// Controls this backend exposes for `design`, in a stable order.
+    /// Controls this model exposes for `design`, in a stable order.
     fn controls(&self, design: &RobotDesign) -> Vec<ControlDescriptor>;
 
     /// Neutral control values for `design`.
@@ -614,15 +432,15 @@ pub trait KinematicsBackend: Send + Sync {
     ) -> Result<DeformedState, SolveError>;
 }
 
-/// Builds the backend for `id`.
-pub fn backend_for(id: BackendId) -> Box<dyn KinematicsBackend> {
-    match id {
-        BackendId::Kinematic => Box::new(kinematic::KinematicBackend),
-        BackendId::Cosserat => Box::new(cosserat::CosseratBackend::default()),
+/// Builds the default [`ModelSolver`] for `kind`.
+pub fn solver_for(kind: ModelKind) -> Box<dyn ModelSolver> {
+    match kind {
+        ModelKind::Pcc => Box::new(crate::models::pcc::PccSolver),
+        ModelKind::Cosserat => Box::new(crate::models::cosserat::CosseratSolver::default()),
     }
 }
 
-/// Convert a 4×4 transform into the flat array used by the public state.
+/// Converts a 4×4 transform into the flat array used by [`FrameSample`].
 pub fn matrix4_to_array(matrix: &nalgebra::Matrix4<f64>) -> [[f64; 4]; 4] {
     let mut out = [[0.0; 4]; 4];
     for row in 0..4 {
@@ -636,6 +454,7 @@ pub fn matrix4_to_array(matrix: &nalgebra::Matrix4<f64>) -> [[f64; 4]; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::design::{BasePose, Config, Material, RollDesign, SectionDesign};
 
     fn identity4() -> [[f64; 4]; 4] {
         let mut matrix = [[0.0; 4]; 4];
@@ -691,25 +510,11 @@ mod tests {
     }
 
     #[test]
-    fn section_design_defaults_q_to_zero() {
-        let design = SectionDesign::new(crate::config::Config::default(), Material::PLA);
-        assert_eq!(design.q, 0.0);
-    }
-
-    #[test]
-    fn backend_ids_round_trip() {
-        assert_eq!(BackendId::parse("cosserat"), Some(BackendId::Cosserat));
-        assert_eq!(BackendId::parse("Kinematic"), Some(BackendId::Kinematic));
-        assert_eq!(BackendId::parse("nope"), None);
-    }
-
-    #[test]
-    fn material_defaults_are_pla() {
-        let material = Material::default();
-        assert!((material.youngs_modulus_pa - 5.39e9).abs() < 1.0);
-        assert!((material.poisson_ratio - 0.35).abs() < 1e-12);
-        assert!((material.density_kg_m3 - 1240.0).abs() < 1e-9);
-        assert!((material.shear_modulus_pa() - 5.39e9 / 2.7).abs() < 1.0);
+    fn model_kinds_round_trip() {
+        assert_eq!(ModelKind::parse("cosserat"), Some(ModelKind::Cosserat));
+        assert_eq!(ModelKind::parse("pcc"), Some(ModelKind::Pcc));
+        assert_eq!(ModelKind::parse("Kinematic"), Some(ModelKind::Pcc));
+        assert_eq!(ModelKind::parse("nope"), None);
     }
 
     #[test]
@@ -740,10 +545,14 @@ mod tests {
             ],
         );
         let controls = ControlState::new(vec![0.0; 4]);
-        let key = DeformedState::make_solution_key(BackendId::Cosserat, &design, &controls, 1);
+        let key = DeformedState::make_solution_key(ModelKind::Cosserat, &design, &controls, 1);
         let changed_controls = ControlState::new(vec![1.0, 0.0, 0.0, 0.0]);
-        let changed =
-            DeformedState::make_solution_key(BackendId::Cosserat, &design, &changed_controls, 1);
+        let changed = DeformedState::make_solution_key(
+            ModelKind::Cosserat,
+            &design,
+            &changed_controls,
+            1,
+        );
         assert_ne!(key, changed);
     }
 }

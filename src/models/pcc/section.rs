@@ -6,7 +6,7 @@
 //! describe the outer and inner circular segments and combine them into the
 //! neutral-axis offset of the wall.
 
-use crate::config::Config;
+use crate::design::Config;
 
 const EPS: f32 = 1e-6;
 

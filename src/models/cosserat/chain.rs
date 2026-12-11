@@ -19,10 +19,11 @@ use nalgebra::{DMatrix, DVector, Rotation3, Vector3, Vector6};
 #[cfg(feature = "rayon")]
 use rayon::prelude::*;
 
-use crate::backend::cosserat::cross_section::SectionTubes;
-use crate::backend::cosserat::kinematics::{Pose, base_pose_from_public};
-use crate::backend::cosserat::solver::{SectionEvaluation, SectionSolver, SolverSettings};
-use crate::backend::{ModuleDesign, RobotDesign, SolveError};
+use super::cross_section::SectionTubes;
+use super::se3::{Pose, base_pose_from_public};
+use super::section::{SectionEvaluation, SectionSolver, SolverSettings};
+use crate::design::{ModuleDesign, RobotDesign};
+use crate::solver::SolveError;
 
 /// One section plus the rigid link that follows it.
 #[derive(Debug, Clone)]
@@ -892,10 +893,8 @@ fn translate_y(distance: f64) -> Pose {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::cosserat::solver::SolverSettings;
-    use crate::backend::{Material, RollDesign, SectionDesign};
-    use crate::config::Config;
-    use crate::robot::BasePose;
+    use super::super::section::SolverSettings;
+    use crate::design::{BasePose, Config, Material, RollDesign, SectionDesign};
 
     fn r1_config() -> Config {
         Config::new(3.0, 1.5, 1.0, 1.0, 5.0, 2.0, 5.0, 5.0, 15, 0.0)

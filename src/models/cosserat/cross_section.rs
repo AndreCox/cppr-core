@@ -5,8 +5,7 @@
 //! from the `-Y` side. The formulas are evaluated in metres; the public design
 //! is in millimetres and is converted by [`TubeProfile::from_config`].
 
-use crate::backend::{CutType, Material};
-use crate::config::Config;
+use crate::design::{Config, CutType, Material, SectionDesign};
 
 const EPS: f64 = 1e-15;
 
@@ -620,7 +619,7 @@ pub struct SectionTubes {
 }
 
 impl SectionTubes {
-    pub fn from_design(section: &crate::backend::SectionDesign) -> Self {
+    pub fn from_design(section: &SectionDesign) -> Self {
         let config = &section.config;
         let inner_material = section.inner_material.unwrap_or(section.material);
         let leader = TubeProfile::from_config_with_cut(
@@ -659,7 +658,7 @@ impl SectionTubes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Config;
+    use crate::design::Config;
 
     fn close(a: f64, b: f64, tolerance: f64) -> bool {
         (a - b).abs() <= tolerance * (1.0 + a.abs().max(b.abs()))
@@ -837,7 +836,7 @@ mod tests {
     #[test]
     fn follower_profile_is_reversed_distal_to_proximal() {
         let config = Config::new(10.0, 5.0, 3.0, 1.5, 5.0, 2.5, 4.0, 6.0, 4, 5.0);
-        let mut design = crate::backend::SectionDesign::new(config, Material::PLA);
+        let mut design = SectionDesign::new(config, Material::PLA);
         let outer_depths = vec![1.0, 2.0, 3.0, 4.0];
         let inner_depths = vec![0.5, 1.5, 2.5, 3.5];
         design.notch_depths_outer_mm = Some(outer_depths.clone());
@@ -890,7 +889,7 @@ mod tests {
     #[test]
     fn section_tubes_use_config_bores_and_span() {
         let config = Config::new(10.0, 5.0, 3.0, 1.5, 5.0, 5.0, 4.0, 6.0, 3, 5.0);
-        let design = crate::backend::SectionDesign::new(config, Material::PLA);
+        let design = SectionDesign::new(config, Material::PLA);
         let tubes = SectionTubes::from_design(&design);
 
         assert!(close(tubes.leader.radius_outer_m, 0.010, 1e-12));
@@ -925,7 +924,7 @@ mod tests {
         assert!(deep_radial.iz_m4 > 0.0);
 
         let config = Config::new(10.0, 5.0, 3.0, 1.5, 5.0, 5.0, 4.0, 6.0, 3, 0.0);
-        let mut design = crate::backend::SectionDesign::new(config, Material::PLA);
+        let mut design = SectionDesign::new(config, Material::PLA);
         design.inner_material = Some(Material {
             youngs_modulus_pa: 60e9,
             poisson_ratio: 0.33,

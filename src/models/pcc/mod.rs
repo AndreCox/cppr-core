@@ -1,35 +1,36 @@
-//! Adapter that reproduces the piecewise-constant [`BendModel`] through the
-//! backend seam.
+//! Piecewise-Constant Curvature (PCC) kinematic model for concentric push-pull robots.
 //!
-//! The model itself is unchanged: this adapter converts the backend's
-//! millimetre/degree control state into a [`crate::robot::BasePose`], walks the
-//! module chain with the same transforms the legacy `Robot` used, and returns
-//! the result as a [`DeformedState`]. Numeric work stays in `f32` until the
-//! public `f64` boundary so the kinematic scene is preserved exactly.
+//! Each notched segment is modeled as a constant-curvature circular arc with bend angle
+//! `theta = q / (y1 + y2)`, joined by rigid uncut links, following:
+//! K. Oliver-Butler, Z. H. Epps, and D. C. Rucker, *"Concentric agonist-antagonist robots
+//! for minimally invasive surgeries,"* *Proc. SPIE 10135*, 2017.
+//! <https://doi.org/10.1117/12.2255549>
+
+pub mod bending;
+pub mod section;
 
 #[cfg(target_arch = "wasm32")]
 use web_time::Instant;
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Instant;
 
-use crate::backend::{
-    BACKEND_SOLVER_VERSION, BackendId, ControlDescriptor, ControlState, DeformedState, FrameField,
-    FrameSample, KinematicsBackend, ModuleDesign, RobotDesign, SectionShape, SolveDiagnostics,
-    SolveError,
-};
-use crate::kinematics::bending::{BendModel, Matrix4, multiply, rotation_z, transform_point};
-use crate::robot::{
+use crate::design::{
     BasePose, MAX_ANGLE, MAX_BASE_ROTATION, MAX_BASE_TRANSLATION, MAX_Q, MIN_ANGLE,
-    MIN_BASE_ROTATION, MIN_BASE_TRANSLATION, MIN_Q,
+    MIN_BASE_ROTATION, MIN_BASE_TRANSLATION, MIN_Q, ModuleDesign, RobotDesign,
 };
+use crate::solver::{
+    ControlDescriptor, ControlState, DeformedState, FrameField, FrameSample, ModelKind,
+    ModelSolver, SOLVER_VERSION, SectionShape, SolveDiagnostics, SolveError,
+};
+use bending::{BendModel, Matrix4, multiply, rotation_z, transform_point};
 
-/// The piecewise-constant kinematic model behind the backend interface.
+/// Solver for the Piecewise-Constant Curvature (PCC) kinematic model.
 #[derive(Debug, Default)]
-pub struct KinematicBackend;
+pub struct PccSolver;
 
-impl KinematicsBackend for KinematicBackend {
-    fn id(&self) -> BackendId {
-        BackendId::Kinematic
+impl ModelSolver for PccSolver {
+    fn kind(&self) -> ModelKind {
+        ModelKind::Pcc
     }
 
     fn controls(&self, design: &RobotDesign) -> Vec<ControlDescriptor> {
@@ -112,14 +113,14 @@ impl KinematicsBackend for KinematicBackend {
             message: None,
         };
         let solution_key = DeformedState::make_solution_key(
-            BackendId::Kinematic,
+            ModelKind::Pcc,
             design,
             controls,
-            BACKEND_SOLVER_VERSION,
+            SOLVER_VERSION,
         );
 
         Ok(DeformedState {
-            backend: BackendId::Kinematic,
+            model: ModelKind::Pcc,
             solution_key,
             sections,
             centerline,
@@ -256,10 +257,8 @@ fn append_unique(target: &mut Vec<[f64; 3]>, point: [f64; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::{Material, RollDesign, SectionDesign};
-    use crate::config::Config;
-    use crate::kinematics::bending::BendModel;
-    use crate::robot::BasePose;
+    use crate::design::{BasePose, Config, Material, RollDesign, SectionDesign};
+    use bending::BendModel;
 
     fn two_section_design() -> RobotDesign {
         RobotDesign::new(
@@ -275,7 +274,7 @@ mod tests {
     #[test]
     fn controls_expose_base_q_and_rolls() {
         let design = two_section_design();
-        let keys: Vec<String> = KinematicBackend
+        let keys: Vec<String> = PccSolver
             .controls(&design)
             .into_iter()
             .map(|control| control.key)
@@ -298,11 +297,11 @@ mod tests {
                 ModuleDesign::Section(SectionDesign::new(cfg2.clone(), Material::PLA).with_q(-2.0)),
             ],
         );
-        let mut backend = KinematicBackend;
-        let controls = backend.default_controls(&design);
-        let state = backend.solve(&design, &controls).unwrap();
+        let mut solver = PccSolver;
+        let controls = solver.default_controls(&design);
+        let state = solver.solve(&design, &controls).unwrap();
 
-        assert_eq!(state.backend, BackendId::Kinematic);
+        assert_eq!(state.model, ModelKind::Pcc);
         assert_eq!(state.module_poses.len(), 3);
         let m1 = BendModel::from_config(&cfg1, 3.0).section_transform(&cfg1);
         let r = rotation_z(45.0_f32.to_radians());
@@ -316,9 +315,9 @@ mod tests {
     #[test]
     fn empty_robot_returns_the_base_origin() {
         let design = RobotDesign::new(BasePose::default(), Vec::new());
-        let mut backend = KinematicBackend;
-        let controls = backend.default_controls(&design);
-        let state = backend.solve(&design, &controls).unwrap();
+        let mut solver = PccSolver;
+        let controls = solver.default_controls(&design);
+        let state = solver.solve(&design, &controls).unwrap();
         assert!(state.centerline.is_empty());
         assert_eq!(state.tip, [0.0; 3]);
         assert!(state.module_poses.is_empty());

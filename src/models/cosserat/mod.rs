@@ -1,15 +1,26 @@
-//! 3D Cosserat-rod backend for concentric push/pull robots.
+//! 3D Cosserat-rod statics model for concentric push-pull robots (CPPR).
 //!
-//! The model follows Tummers et al. (2025). Each section is a two-tube
-//! CPPR: the outer tube is the leader and the inner tube is the follower. The
-//! chain module assembles sections through rigid connectors and rolls, and this
-//! module converts the public millimetre/degree description into SI, runs the
-//! solver, and returns a renderer-friendly [`DeformedState`].
+//! The coupled leader/follower equilibrium formulation follows:
+//! M. Tummers et al., *"Continuum concentric push-pull robots: A Cosserat rod
+//! model,"* *The International Journal of Robotics Research*, 44(2):216–246, 2025.
+//! <https://doi.org/10.1177/02783649241263366>
+//!
+//! Proximal-to-distal notch-depth indexing follows:
+//! K. Oliver-Butler, J. A. Childs, A. Daniel, and D. C. Rucker, *"Concentric
+//! Push–Pull Robots: Planar Modeling and Design,"* *IEEE Transactions on
+//! Robotics*, 38(2):1186–1200, 2022.
+//! <https://doi.org/10.1109/TRO.2021.3104249>
+//!
+//! Each section is a two-tube CPPR: the outer tube is the leader and the inner
+//! tube is the follower. The chain module assembles sections through rigid
+//! connectors and rolls, and [`CosseratSolver`] converts the public
+//! millimetre/degree description into SI, runs the solver, and returns a
+//! renderer-friendly [`DeformedState`].
 
 pub mod chain;
 pub mod cross_section;
-pub mod kinematics;
-pub mod solver;
+pub mod se3;
+pub mod section;
 
 #[cfg(target_arch = "wasm32")]
 use web_time::Instant;
@@ -18,28 +29,28 @@ use std::time::Instant;
 
 use nalgebra::{Vector3, Vector6};
 
-use crate::backend::{
-    BACKEND_SOLVER_VERSION, BackendId, ControlDescriptor, ControlState, DeformedState, FrameField,
-    FrameSample, KinematicsBackend, ModuleDesign, RobotDesign, SectionShape, SolveDiagnostics,
-    SolveError,
-};
-use crate::robot::{
+use crate::design::{
     MAX_BASE_ROTATION, MAX_BASE_TRANSLATION, MIN_BASE_ROTATION, MIN_BASE_TRANSLATION,
+    ModuleDesign, RobotDesign,
+};
+use crate::solver::{
+    ControlDescriptor, ControlState, DeformedState, FrameField, FrameSample, ModelKind,
+    ModelSolver, SOLVER_VERSION, SectionShape, SolveDiagnostics, SolveError,
 };
 
 use chain::ChainSolver;
-use kinematics::{
+use se3::{
     Pose, base_pose_from_public, paper_to_repo_rotation, point_paper_to_repo, pose_paper_to_repo,
 };
-use solver::SolverSettings;
+use section::SolverSettings;
 
 const PUSH_PULL_LIMIT_MM: f64 = 20.0;
 const PUSH_PULL_LIMIT_FRACTION: f64 = 0.2;
 
-/// The Cosserat backend. It keeps the assembled chain and its warm start between
-/// solves so repeated control changes do not rebuild the geometry.
+/// Solver for the 3D Cosserat rod model. Keeps the assembled chain and its
+/// warm start between solves so repeated control changes do not rebuild the geometry.
 #[derive(Debug, Clone)]
-pub struct CosseratBackend {
+pub struct CosseratSolver {
     pub settings: SolverSettings,
     pub push_pull_limit_fraction: f64,
     pub push_pull_limit_cap_mm: Option<f64>,
@@ -47,13 +58,13 @@ pub struct CosseratBackend {
     fingerprint: Option<u64>,
 }
 
-impl Default for CosseratBackend {
+impl Default for CosseratSolver {
     fn default() -> Self {
         Self::new(SolverSettings::default())
     }
 }
 
-impl CosseratBackend {
+impl CosseratSolver {
     pub fn new(settings: SolverSettings) -> Self {
         Self {
             settings,
@@ -72,7 +83,7 @@ impl CosseratBackend {
         self
     }
 
-    /// Solver used by the paper's R1/R2 2D validation: five curvature modes,
+    /// Solver used by Tummers et al.'s R1/R2 2D validation: five curvature modes,
     /// no torsion, and the calibrated centroid scale.
     pub fn paper_validation(centroid_scale: f64) -> Self {
         Self::new(SolverSettings {
@@ -95,9 +106,9 @@ impl CosseratBackend {
     }
 }
 
-impl KinematicsBackend for CosseratBackend {
-    fn id(&self) -> BackendId {
-        BackendId::Cosserat
+impl ModelSolver for CosseratSolver {
+    fn kind(&self) -> ModelKind {
+        ModelKind::Cosserat
     }
 
     fn controls(&self, design: &RobotDesign) -> Vec<ControlDescriptor> {
@@ -221,14 +232,14 @@ impl KinematicsBackend for CosseratBackend {
         };
 
         let solution_key = DeformedState::make_solution_key(
-            BackendId::Cosserat,
+            ModelKind::Cosserat,
             design,
             controls,
-            BACKEND_SOLVER_VERSION,
+            SOLVER_VERSION,
         );
 
         Ok(DeformedState {
-            backend: BackendId::Cosserat,
+            model: ModelKind::Cosserat,
             solution_key,
             sections,
             centerline,
@@ -271,7 +282,7 @@ fn append_unique(target: &mut Vec<[f64; 3]>, points: &[[f64; 3]]) {
 /// millimetres, matching [`SectionEvaluation::centerline_repo_mm`].
 fn append_connector(
     target: &mut Vec<[f64; 3]>,
-    evaluation: &solver::SectionEvaluation,
+    evaluation: &section::SectionEvaluation,
     connector_m: f64,
 ) {
     if connector_m <= 0.0 {
@@ -446,9 +457,7 @@ fn wrench_repo_to_paper(wrench: &[f64; 6]) -> Vector6<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::backend::{Material, RollDesign, SectionDesign};
-    use crate::config::Config;
-    use crate::robot::BasePose;
+    use crate::design::{BasePose, Config, Material, RollDesign, SectionDesign};
 
     fn r1_config() -> Config {
         Config::new(3.0, 1.5, 1.0, 1.0, 5.0, 2.0, 5.0, 5.0, 15, 0.0)
@@ -494,8 +503,8 @@ mod tests {
         paper_config(5.5, 4.0, 10.0, 7.0)
     }
 
-    fn paper_backend(samples_per_notch: usize) -> CosseratBackend {
-        CosseratBackend::new(SolverSettings {
+    fn paper_backend(samples_per_notch: usize) -> CosseratSolver {
+        CosseratSolver::new(SolverSettings {
             curvature_modes: 5,
             torsion_modes: 0,
             planar: true,
@@ -547,7 +556,7 @@ mod tests {
                 ModuleDesign::Section(SectionDesign::new(r1_config(), Material::PLA)),
             ],
         );
-        let backend = CosseratBackend::default();
+        let backend = CosseratSolver::default();
         let controls = backend.controls(&design);
         let keys: Vec<_> = controls
             .iter()
@@ -571,11 +580,11 @@ mod tests {
     #[test]
     fn zero_controls_are_straight_without_gravity() {
         let design = single_design();
-        let mut backend = CosseratBackend::default();
+        let mut backend = CosseratSolver::default();
         let mut controls = backend.default_controls(&design);
         controls.gravity_enabled = false;
         let state = backend.solve(&design, &controls).unwrap();
-        assert_eq!(state.backend, BackendId::Cosserat);
+        assert_eq!(state.model, ModelKind::Cosserat);
         assert_eq!(state.sections.len(), 1);
         assert!(state.tip[2] > 100.0);
         for point in &state.centerline {
@@ -587,7 +596,7 @@ mod tests {
     #[test]
     fn push_pull_bends_the_section_in_the_expected_direction() {
         let design = single_design();
-        let mut backend = CosseratBackend::default();
+        let mut backend = CosseratSolver::default();
         let mut controls = backend.default_controls(&design);
         controls.gravity_enabled = false;
         controls
@@ -609,7 +618,7 @@ mod tests {
                 Material::PLA,
             ))],
         );
-        let mut backend = CosseratBackend::default();
+        let mut backend = CosseratSolver::default();
         let controls = backend.default_controls(&design);
         let state = backend.solve(&design, &controls).unwrap();
         let tip = state.tip;
@@ -620,7 +629,7 @@ mod tests {
     #[test]
     fn base_rotation_without_gravity_is_rigid() {
         let design = single_design();
-        let mut backend = CosseratBackend::default();
+        let mut backend = CosseratSolver::default();
         let mut controls = backend.default_controls(&design);
         controls.gravity_enabled = false;
         let descriptors = backend.controls(&design);
