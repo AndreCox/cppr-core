@@ -4,13 +4,19 @@ version = "0.1.0"
 edition = "2021"
 description = "Core kinematics and 3D Cosserat rod solver for concentric push-pull robots (CPPR)"
 
+[lib]
+name = "cppr_core"
+crate-type = ["cdylib", "rlib"]
+
 [features]
 default = ["rayon"]
 rayon = ["dep:rayon"]
+python = ["dep:pyo3", "pyo3/extension-module"]
 
 [dependencies]
 nalgebra = "0.35"
 rayon = { version = "1.12", optional = true }
+pyo3 = { version = "0.24", optional = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 web-time = "1"

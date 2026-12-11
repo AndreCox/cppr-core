@@ -1,0 +1,14 @@
+[build-system]
+requires = ["maturin>=1.0"]
+build-backend = "maturin"
+
+[project]
+name = "cppr-core"
+version = "0.1.0"
+description = "Core kinematics and 3D Cosserat rod solver for concentric push-pull robots (CPPR)"
+readme = "README.md"
+requires-python = ">=3.11"
+
+[tool.maturin]
+module-name = "cppr_core"
+features = ["python"]

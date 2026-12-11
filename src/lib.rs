@@ -39,6 +39,8 @@
 
 pub mod design;
 pub mod models;
+#[cfg(feature = "python")]
+mod python;
 pub mod solver;
 
 pub use design::{

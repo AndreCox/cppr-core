@@ -14,6 +14,7 @@ Shared Rust core library for concentric push-pull robots (CPPR), implementing bo
 ## Features
 
 - `rayon` (enabled by default): Parallel finite-difference Jacobian evaluation in `ChainSolver`. Disable with `--no-default-features` for single-threaded or `wasm32-unknown-unknown` builds (uses `web-time` automatically on `wasm32`).
+- `python` (optional): Builds the reusable PyO3 Python extension module `cppr_core` (`solve_pcc`, `solve_cosserat`, `CosseratSession`, `pcc_neutral_axes`) via `maturin`.
 
 ## Research Credits & Citations
 
@@ -35,5 +36,6 @@ Shared Rust core library for concentric push-pull robots (CPPR), implementing bo
 cargo test
 cargo test --no-default-features
 cargo check --target wasm32-unknown-unknown --no-default-features
+cargo check --features python
 cargo doc --no-deps
 ```

@@ -1,2 +1,8 @@
 /target
 Cargo.lock
+*.so
+/.venv
+uv.lock
+/dist
+/__pycache__
+*.pyc
