@@ -16,7 +16,7 @@ use crate::models::pcc::bending::{
 pub const MIN_OUTER_RADIUS: f32 = 2.0;
 pub const MAX_OUTER_RADIUS: f32 = 30.0;
 pub const MIN_INNER_RADIUS: f32 = 0.5;
-pub const MIN_RADIUS_GAP: f32 = 0.5;
+pub const MIN_RADIUS_GAP: f32 = 0.1;
 pub const MIN_WALL_THICKNESS: f32 = 0.1;
 pub const MIN_LENGTH: f32 = 0.1;
 pub const MAX_LENGTH: f32 = 50.0;
@@ -408,6 +408,14 @@ mod tests {
         assert!(config.segments <= MAX_SEGMENTS);
         assert!(config.length_of_end_effector >= MIN_END_EFFECTOR_LENGTH);
         assert!(config.length_of_end_effector <= MAX_LENGTH);
+    }
+
+    #[test]
+    fn sanitize_preserves_thin_wall_concentric_tubes() {
+        let mut config = Config::new(2.997, 2.5005, 0.254, 0.239, 4.0, 3.5, 4.0, 4.0, 10, 0.0);
+        config.sanitize();
+        assert!((config.radius_outer - 2.997).abs() < 1e-6);
+        assert!((config.radius_inner - 2.5005).abs() < 1e-6);
     }
 
     #[test]
