@@ -205,21 +205,145 @@ impl BasePose {
     }
 }
 
-/// Isotropic material properties in SI units.
+/// Isotropic material properties in SI units, plus recoverable strain limit.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Material {
     pub youngs_modulus_pa: f64,
     pub poisson_ratio: f64,
     pub density_kg_m3: f64,
+    /// Allowable peak bending strain as a dimensionless fraction (e.g. `0.02` = 2%).
+    pub strain_limit: f64,
 }
 
 impl Material {
+    pub const fn new(
+        youngs_modulus_pa: f64,
+        poisson_ratio: f64,
+        density_kg_m3: f64,
+        strain_limit: f64,
+    ) -> Self {
+        Self {
+            youngs_modulus_pa,
+            poisson_ratio,
+            density_kg_m3,
+            strain_limit,
+        }
+    }
+
     /// PLA defaults used by Tummers et al. (2025) for 3D-printed prototypes.
     pub const PLA: Self = Self {
         youngs_modulus_pa: 5.39e9,
         poisson_ratio: 0.35,
         density_kg_m3: 1240.0,
+        strain_limit: 0.02,
     };
+
+    /// Standard 3D-printed PLA (CPPR Studio preset).
+    pub const PLA_PRINT: Self = Self {
+        youngs_modulus_pa: 3.5e9,
+        poisson_ratio: 0.35,
+        density_kg_m3: 1240.0,
+        strain_limit: 0.02,
+    };
+
+    /// Superelastic nitinol hypotube (Oliver-Butler et al., Table I).
+    pub const NITINOL: Self = Self {
+        youngs_modulus_pa: 60.0e9,
+        poisson_ratio: 0.33,
+        density_kg_m3: 6450.0,
+        strain_limit: 0.02,
+    };
+
+    /// Stainless steel 304.
+    pub const STAINLESS_304: Self = Self {
+        youngs_modulus_pa: 193.0e9,
+        poisson_ratio: 0.29,
+        density_kg_m3: 8000.0,
+        strain_limit: 0.004,
+    };
+
+    /// Spring steel (1095).
+    pub const SPRING_STEEL: Self = Self {
+        youngs_modulus_pa: 200.0e9,
+        poisson_ratio: 0.29,
+        density_kg_m3: 7850.0,
+        strain_limit: 0.006,
+    };
+
+    /// Aluminium 6061-T6.
+    pub const ALUMINIUM_6061: Self = Self {
+        youngs_modulus_pa: 69.0e9,
+        poisson_ratio: 0.33,
+        density_kg_m3: 2700.0,
+        strain_limit: 0.004,
+    };
+
+    /// Nylon Alloy 910 (3D print, CPPR paper prototype material).
+    pub const NYLON_910: Self = Self {
+        youngs_modulus_pa: 1.6e9,
+        poisson_ratio: 0.39,
+        density_kg_m3: 1040.0,
+        strain_limit: 0.10,
+    };
+
+    /// Nylon 12 (SLS/MJF).
+    pub const NYLON_12: Self = Self {
+        youngs_modulus_pa: 1.7e9,
+        poisson_ratio: 0.40,
+        density_kg_m3: 1010.0,
+        strain_limit: 0.08,
+    };
+
+    /// Nylon + carbon fibre (Markforged).
+    pub const NYLON_CF: Self = Self {
+        youngs_modulus_pa: 3.0e9,
+        poisson_ratio: 0.35,
+        density_kg_m3: 1150.0,
+        strain_limit: 0.02,
+    };
+
+    /// PETG (3D print).
+    pub const PETG: Self = Self {
+        youngs_modulus_pa: 2.0e9,
+        poisson_ratio: 0.38,
+        density_kg_m3: 1270.0,
+        strain_limit: 0.05,
+    };
+
+    /// TPU 95A (3D print).
+    pub const TPU_95A: Self = Self {
+        youngs_modulus_pa: 50.0e6,
+        poisson_ratio: 0.48,
+        density_kg_m3: 1210.0,
+        strain_limit: 0.25,
+    };
+
+    /// PEEK (autoclavable high-performance polymer).
+    pub const PEEK: Self = Self {
+        youngs_modulus_pa: 3.6e9,
+        poisson_ratio: 0.40,
+        density_kg_m3: 1300.0,
+        strain_limit: 0.04,
+    };
+
+    /// Looks up a named material preset (matching CPPR Studio material IDs).
+    pub fn from_preset(id: &str) -> Option<Self> {
+        match id.trim().to_ascii_lowercase().as_str() {
+            "pla_tummers" | "pla-tummers" => Some(Self::PLA),
+            "pla" | "pla_print" => Some(Self::PLA_PRINT),
+            "nitinol" => Some(Self::NITINOL),
+            "stainless304" | "stainless_304" => Some(Self::STAINLESS_304),
+            "springsteel" | "spring_steel" => Some(Self::SPRING_STEEL),
+            "aluminium6061" | "aluminum6061" | "aluminium_6061" => Some(Self::ALUMINIUM_6061),
+            "nylon910" | "nylon_910" => Some(Self::NYLON_910),
+            "nylon12" | "nylon_12" | "nylon" => Some(Self::NYLON_12),
+            "nylon_cf" | "nyloncf" => Some(Self::NYLON_CF),
+            "petg" => Some(Self::PETG),
+            "tpu95" | "tpu_95a" => Some(Self::TPU_95A),
+            "peek" => Some(Self::PEEK),
+            _ => None,
+        }
+    }
 
     /// Standard isotropic shear modulus `G = E / (2 (1 + nu))`.
     pub fn shear_modulus_pa(&self) -> f64 {
@@ -356,10 +480,12 @@ impl RobotDesign {
                         .hash(&mut hasher);
                     section.material.poisson_ratio.to_bits().hash(&mut hasher);
                     section.material.density_kg_m3.to_bits().hash(&mut hasher);
+                    section.material.strain_limit.to_bits().hash(&mut hasher);
                     let inner_mat = section.inner_material.unwrap_or(section.material);
                     inner_mat.youngs_modulus_pa.to_bits().hash(&mut hasher);
                     inner_mat.poisson_ratio.to_bits().hash(&mut hasher);
                     inner_mat.density_kg_m3.to_bits().hash(&mut hasher);
+                    inner_mat.strain_limit.to_bits().hash(&mut hasher);
                     section.cut_type.hash(&mut hasher);
                     if let Some(depths) = &section.notch_depths_outer_mm {
                         depths.len().hash(&mut hasher);
@@ -430,6 +556,9 @@ mod tests {
         assert!((material.youngs_modulus_pa - 5.39e9).abs() < 1.0);
         assert!((material.poisson_ratio - 0.35).abs() < 1e-12);
         assert!((material.density_kg_m3 - 1240.0).abs() < 1e-9);
+        assert!((material.strain_limit - 0.02).abs() < 1e-12);
         assert!((material.shear_modulus_pa() - 5.39e9 / 2.7).abs() < 1.0);
+        assert_eq!(Material::from_preset("nitinol"), Some(Material::NITINOL));
+        assert_eq!(Material::from_preset("nylon910"), Some(Material::NYLON_910));
     }
 }

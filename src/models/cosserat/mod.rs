@@ -198,6 +198,14 @@ impl ModelSolver for CosseratSolver {
                 .unwrap_or(0.0);
             append_connector(&mut centerline, evaluation, connector_m);
 
+            let strain = design
+                .sections()
+                .nth(index)
+                .map(|sec_design| {
+                    crate::strain::compute_cosserat_section_strain(sec_design, evaluation)
+                })
+                .unwrap_or_default();
+
             sections.push(SectionShape {
                 section_index: index,
                 leader: FrameField {
@@ -207,6 +215,7 @@ impl ModelSolver for CosseratSolver {
                     samples: follower_samples,
                 },
                 centerline: section_centerline,
+                strain,
             });
         }
 

@@ -42,6 +42,7 @@ pub mod models;
 #[cfg(feature = "python")]
 mod python;
 pub mod solver;
+pub mod strain;
 
 pub use design::{
     BasePose, Config, CutType, MAX_ANGLE, MAX_BASE_ROTATION, MAX_BASE_TRANSLATION, MAX_LENGTH,
@@ -61,3 +62,4 @@ pub use solver::{
     ModelSolver, SOLVER_VERSION, SectionShape, SolveDiagnostics, SolveError, matrix4_to_array,
     solver_for,
 };
+pub use strain::{NotchStrain, SectionStrain};

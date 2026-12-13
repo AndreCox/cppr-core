@@ -10,6 +10,7 @@ use std::hash::{Hash, Hasher};
 use nalgebra::{Isometry3, Matrix3, Rotation3, Translation3, UnitQuaternion};
 
 use crate::design::{ModuleDesign, RobotDesign, hash_config};
+use crate::strain::SectionStrain;
 
 /// Bumped whenever a solver's numerical output changes.
 pub const SOLVER_VERSION: u64 = 1;
@@ -278,6 +279,8 @@ pub struct SectionShape {
     pub follower: FrameField,
     /// Shared CPPR centerline `C` in world coordinates, millimetres.
     pub centerline: Vec<[f64; 3]>,
+    /// Per-notch bending strain summary for this section.
+    pub strain: SectionStrain,
 }
 
 /// Solver status, surfaced in the UI and the Python bindings.
@@ -317,6 +320,28 @@ pub struct DeformedState {
 }
 
 impl DeformedState {
+    /// Largest bending strain across every notch of every section.
+    pub fn max_strain(&self) -> f64 {
+        self.sections
+            .iter()
+            .map(|s| s.strain.max_strain)
+            .fold(0.0_f64, f64::max)
+    }
+
+    /// Largest strain utilization (`strain / material.strain_limit`) across the robot.
+    pub fn max_strain_utilization(&self) -> f64 {
+        self.sections
+            .iter()
+            .map(|s| s.strain.max_utilization)
+            .fold(0.0_f64, f64::max)
+    }
+
+    /// True if any notch exceeds `material.strain_limit / safety_factor`.
+    pub fn exceeds_strain_limit(&self, safety_factor: f64) -> bool {
+        let sf = safety_factor.max(1e-9);
+        self.max_strain_utilization() * sf > 1.001
+    }
+
     /// Stable hash of the model, design, controls, and solver version.
     pub fn make_solution_key(
         model: ModelKind,
@@ -348,10 +373,12 @@ impl DeformedState {
                         .hash(&mut hasher);
                     section.material.poisson_ratio.to_bits().hash(&mut hasher);
                     section.material.density_kg_m3.to_bits().hash(&mut hasher);
+                    section.material.strain_limit.to_bits().hash(&mut hasher);
                     let inner_mat = section.inner_material.unwrap_or(section.material);
                     inner_mat.youngs_modulus_pa.to_bits().hash(&mut hasher);
                     inner_mat.poisson_ratio.to_bits().hash(&mut hasher);
                     inner_mat.density_kg_m3.to_bits().hash(&mut hasher);
+                    inner_mat.strain_limit.to_bits().hash(&mut hasher);
                     section.cut_type.hash(&mut hasher);
                     section.q.to_bits().hash(&mut hasher);
                     if let Some(depths) = &section.notch_depths_outer_mm {

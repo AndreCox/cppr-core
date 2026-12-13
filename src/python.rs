@@ -32,10 +32,16 @@ fn parse_material(dict: Option<&Bound<'_, PyDict>>) -> PyResult<Material> {
         .map(|v| v.extract())
         .transpose()?
         .unwrap_or(Material::PLA.density_kg_m3);
+    let strain_limit: f64 = dict
+        .get_item("strain_limit")?
+        .map(|v| v.extract())
+        .transpose()?
+        .unwrap_or(Material::PLA.strain_limit);
     Ok(Material {
         youngs_modulus_pa,
         poisson_ratio,
         density_kg_m3,
+        strain_limit,
     })
 }
 
@@ -218,12 +224,33 @@ fn state_to_pydict<'py>(py: Python<'py>, state: &DeformedState) -> PyResult<Boun
     out.set_item("residual", state.diagnostics.residual)?;
     out.set_item("solve_time_ms", state.diagnostics.solve_time_ms)?;
     out.set_item("message", state.diagnostics.message.clone())?;
+    out.set_item("max_strain", state.max_strain())?;
+    out.set_item("max_strain_utilization", state.max_strain_utilization())?;
 
     let section_list = PyList::empty(py);
     for section in &state.sections {
         let sec = PyDict::new(py);
         sec.set_item("section_index", section.section_index)?;
         sec.set_item("centerline", section.centerline.clone())?;
+        sec.set_item("max_strain", section.strain.max_strain)?;
+        sec.set_item("max_strain_utilization", section.strain.max_utilization)?;
+
+        let notch_list = PyList::empty(py);
+        for notch in &section.strain.notches {
+            let n = PyDict::new(py);
+            n.set_item("notch_index", notch.notch_index)?;
+            n.set_item("kappa_centerline_per_m", notch.kappa_centerline_per_m)?;
+            n.set_item("kappa_outer_per_m", notch.kappa_outer_per_m)?;
+            n.set_item("kappa_inner_per_m", notch.kappa_inner_per_m)?;
+            n.set_item("outer_backbone", notch.outer_backbone)?;
+            n.set_item("outer_cut", notch.outer_cut)?;
+            n.set_item("inner_backbone", notch.inner_backbone)?;
+            n.set_item("inner_cut", notch.inner_cut)?;
+            n.set_item("max_strain", notch.max_strain)?;
+            n.set_item("utilization", notch.utilization)?;
+            notch_list.append(n)?;
+        }
+        sec.set_item("notch_strains", notch_list)?;
         section_list.append(sec)?;
     }
     out.set_item("sections", section_list)?;
@@ -503,11 +530,40 @@ impl CosseratSession {
     }
 }
 
+/// Returns CPPR Studio material presets as `{id: {youngs_modulus_pa, poisson_ratio, density_kg_m3, strain_limit}}`.
+#[pyfunction]
+fn material_presets<'py>(py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+    let presets = PyDict::new(py);
+    for (id, mat) in [
+        ("pla_tummers", Material::PLA),
+        ("pla", Material::PLA_PRINT),
+        ("nitinol", Material::NITINOL),
+        ("stainless304", Material::STAINLESS_304),
+        ("springsteel", Material::SPRING_STEEL),
+        ("aluminium6061", Material::ALUMINIUM_6061),
+        ("nylon910", Material::NYLON_910),
+        ("nylon12", Material::NYLON_12),
+        ("nylon_cf", Material::NYLON_CF),
+        ("petg", Material::PETG),
+        ("tpu95", Material::TPU_95A),
+        ("peek", Material::PEEK),
+    ] {
+        let entry = PyDict::new(py);
+        entry.set_item("youngs_modulus_pa", mat.youngs_modulus_pa)?;
+        entry.set_item("poisson_ratio", mat.poisson_ratio)?;
+        entry.set_item("density_kg_m3", mat.density_kg_m3)?;
+        entry.set_item("strain_limit", mat.strain_limit)?;
+        presets.set_item(id, entry)?;
+    }
+    Ok(presets)
+}
+
 #[pymodule]
 fn cppr_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(solve_pcc, m)?)?;
     m.add_function(wrap_pyfunction!(solve_cosserat, m)?)?;
     m.add_function(wrap_pyfunction!(pcc_neutral_axes, m)?)?;
+    m.add_function(wrap_pyfunction!(material_presets, m)?)?;
     m.add_class::<CosseratSession>()?;
     Ok(())
 }

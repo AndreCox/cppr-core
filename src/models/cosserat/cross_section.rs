@@ -929,6 +929,7 @@ mod tests {
             youngs_modulus_pa: 60e9,
             poisson_ratio: 0.33,
             density_kg_m3: 6450.0,
+            strain_limit: 0.02,
         });
         design.cut_type = CutType::Radial;
         let tubes = SectionTubes::from_design(&design);

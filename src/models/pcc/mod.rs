@@ -89,11 +89,14 @@ impl ModelSolver for PccSolver {
                     }
 
                     let leader = frame_field(&pose, &bend.frames(&section.config));
+                    let strain =
+                        crate::strain::compute_pcc_section_strain(section, bend.theta as f64);
                     sections.push(SectionShape {
                         section_index: section_ordinal,
                         leader: leader.clone(),
                         follower: leader,
                         centerline: world_points,
+                        strain,
                     });
 
                     pose = multiply(&pose, &bend.section_transform(&section.config));
